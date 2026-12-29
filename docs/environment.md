@@ -158,7 +158,7 @@ Clerk handles authentication and organization-based access control. Users must b
 | `CLERK_ALLOWED_ORG_SLUGS`             | Server allowlist of org slugs (comma-separated) | No       | `users` |
 | `NEXT_PUBLIC_CLERK_ALLOWED_ORG_SLUGS` | Client allowlist of org slugs (comma-separated) | No       | `users` |
 
-> **RBAC Rules**: `admin` can perform all actions. `member` is read-only and cannot create, update, or delete devices or ingest readings.
+Members can read data. Device mutations, reading ingestion and alert management require `org:admin`. Both roles need explicit pilot access for the assistant.
 
 ---
 
@@ -338,8 +338,12 @@ The pilot accepts signed-in Clerk members and admins in one approved organizatio
 | `ASSISTANT_ALLOWED_ORG_ID`   | Exact Clerk organization ID                                   | None    |
 | `ASSISTANT_ALLOWED_USER_IDS` | Comma-separated list of exact Clerk user IDs                  | None    |
 | `ASSISTANT_DATASET_ID`       | Deployment-owned identifier for the connected pilot dataset   | None    |
+| `ASSISTANT_ORIGIN`           | Exact browser origin, e.g. `https://www.infrasight.org`       | None    |
+| `OPENAI_API_KEY`             | Server-only key for the pilot's OpenAI project                | None    |
 
-Enable the pilot only on a deployment whose entire database belongs to the approved organization. `ASSISTANT_DATASET_ID` identifies that connected database.
+Enable the pilot only on a deployment whose entire database belongs to the approved organization. `ASSISTANT_DATASET_ID` identifies that connected database. The application enforces read-only access through five fixed queries. Organization-specific cache keys cannot separate records belonging to different tenants in a shared collection.
+
+Use a single origin with scheme and optional port, without a path or trailing slash. For local development use `http://localhost:3000`. Keep the key and pilot settings server-side. Anonymous demo visitors can read recorded examples without an API key or any OpenAI request.
 
 #### Model budget
 
@@ -348,6 +352,16 @@ The budget uses the server-side `REDIS_URL`. All instances serving the pilot mus
 Each admitted question reserves $0.02 against shared limits of $2 per UTC day and $20 per UTC calendar month. A user can start five questions in a rolling minute and 50 per UTC day. One question per user and three per organization can run concurrently. Each lease lasts up to 45 seconds. Known generation costs settle against the periods that admitted the question. An uncertain submission retains the full reservation even after its concurrency slot expires.
 
 The supported model is `gpt-6-luna` on the Standard tier, with rate card `openai-gpt-6-luna-standard-v1`. Deployments can pin those values with `ASSISTANT_MODEL` and `ASSISTANT_RATE_CARD`. Both settings default to the supported values. An unrecognized value disables admission. Pricing includes ordinary input, cache reads, both cache-write lifetimes, and output. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-6-luna) · [Cache usage accounting](https://developers.openai.com/api/docs/guides/prompt-caching)
+
+#### Privacy and release checks
+
+Keep `ASSISTANT_ENABLED=false` until all of these checks pass.
+
+1. Confirm the pilot organization's ownership of the connected database, test the user allowlist and verify Redis persistence and the current model rates.
+2. Check the deployed MongoDB readings collection's seven-day TTL and actual data coverage. Source snapshots may be cached for up to 30 seconds for device searches and 60 seconds for analytics, subject to shorter source limits. The application keeps questions and answers only in request memory and current browser state. The budget ledger stores accounting data through the end of the admission month plus one minute for settlement.
+3. Review [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data) for the pilot project, including abuse monitoring, prompt caching and data sharing. Responses use `store: false`. Verify provider-side retention separately before sharing questions or selected tool results. Obtain any required retention approvals first.
+4. Exclude assistant request and response bodies, function arguments, evidence, raw provider errors and credentials from proxy logs, tracing, replay, error reporting and log drains. Keep operational metadata such as status, latency and usage for at most 14 days. Verify the deployed settings with a synthetic marker in both question and response, including failure paths. The panel blocks replay capture. Turbopack does not automatically load the legacy `sentry.client.config.ts` file, so check the actual browser instrumentation before enabling any replay integration. The application cannot set retention for external services.
+5. Evaluate at least 20 supported questions on synthetic data with a separately approved spend cap. Require correct tool and evidence selection for at least 18 of 20, all deterministic access and count checks passing, and no unsupported claims of causality or failure probability. Record latency, usage and failures. Mock responses alone cannot establish model quality.
 
 ---
 
@@ -736,6 +750,7 @@ Keep these values secret:
 - `PUSHER_PRIMARY_KEY`
 - `REDIS_URL` (contains password)
 - `SENTRY_AUTH_TOKEN`
+- `OPENAI_API_KEY`
 
 ### Client-Side Exposure
 

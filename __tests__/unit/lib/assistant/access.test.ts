@@ -239,6 +239,7 @@ describe('reauthorizeAssistant', () => {
   it.each([
     { status: 'ended' },
     { status: 'revoked' },
+    { lastActiveOrganizationId: 'org_different' },
     { id: 'sess_other' },
     { userId: 'user_other' },
   ])('rejects a changed live session with unchanged request claims %j', async changes => {

@@ -13,6 +13,8 @@
  * initialization flag silently disabled every escalation in the app.
  */
 
+import { isAssistantRequest } from './lib/monitoring/assistant-privacy';
+
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs')
     // Server-side Sentry initialization
@@ -28,6 +30,8 @@ export const onRequestError = async (
   request: { path: string; method: string; headers: { [key: string]: string } },
   context: { routerKind: string; routeType: string; routePath: string; revalidateReason?: string }
 ) => {
+  if (isAssistantRequest(request.path) || isAssistantRequest(context.routePath)) return;
+
   // Import Sentry dynamically to get the initialized instance
   const Sentry = await import('@sentry/nextjs');
 

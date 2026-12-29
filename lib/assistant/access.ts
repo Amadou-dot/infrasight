@@ -93,6 +93,7 @@ async function requireLiveAccess({
     session?.id !== sessionId ||
     session.userId !== userId ||
     session.status !== 'active' ||
+    (session.lastActiveOrganizationId != null && session.lastActiveOrganizationId !== orgId) ||
     result.data.length !== 1 ||
     membership?.organization?.id !== orgId ||
     !isAllowedOrgSlug(membership.organization.slug) ||

@@ -7,6 +7,7 @@
  */
 
 import * as Sentry from '@sentry/nextjs';
+import { assistantPrivacy, isAssistantRequest } from './lib/monitoring/assistant-privacy';
 
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
@@ -18,15 +19,18 @@ Sentry.init({
   // Setting this option to true will print useful information to the console while you're setting up Sentry.
   debug: false,
 
-  // Filter out known operational errors
-  beforeSend(event) {
-    const errorMessage = event.exception?.values?.[0]?.value;
-    // Don't send rate limit errors to Sentry (expected behavior)
-    if (errorMessage?.includes('RATE_LIMIT')) return null;
-
-    // Don't send validation errors (user input issues)
-    if (errorMessage?.includes('VALIDATION_ERROR')) return null;
-
-    return event;
+  integrations(defaults) {
+    // Only the assistant uses OpenAI. Keep provider exceptions and tool
+    // arguments out of automatic SDK instrumentation, including nested spans.
+    return [
+      ...defaults.filter(({ name }) => !['OpenAI', 'Http', 'NodeFetch'].includes(name)),
+      Sentry.httpIntegration({
+        disableIncomingRequestSpans: true, // Next.js already creates these
+        ignoreIncomingRequestBody: isAssistantRequest,
+        ignoreOutgoingRequests: isAssistantRequest,
+      }),
+      Sentry.nativeNodeFetchIntegration({ ignoreOutgoingRequests: isAssistantRequest }),
+    ];
   },
+  ...assistantPrivacy,
 });

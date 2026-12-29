@@ -3,6 +3,7 @@
 import { useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import AnomalyPanel from '@/components/AnomalyPanel';
+import AssistantPanel from '@/components/assistant/AssistantPanel';
 import DeviceHealthWidget from '@/components/DeviceHealthWidget';
 import EnergyUsageChart from '@/components/AnomalyChart';
 import GenerateReportModal from '@/components/GenerateReportModal';
@@ -78,8 +79,10 @@ export default function AnalyticsPage() {
         </div>
       </header>
 
+      <AssistantPanel />
+
       {/* Analytics Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div id="analytics-grid" className="grid scroll-mt-20 grid-cols-1 lg:grid-cols-2 gap-6">
         <EnergyUsageChart selectedFloor={selectedFloor} />
         <DeviceHealthWidget selectedFloor={selectedFloor} />
         <AnomalyPanel

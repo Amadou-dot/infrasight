@@ -7,6 +7,7 @@ Complete API reference for the Infrasight V2 IoT sensor monitoring system.
 - [Overview](#overview)
 - [Base URL](#base-url)
 - [Authentication](#authentication)
+- [Read-only Assistant](#read-only-assistant)
 - [Common Response Format](#common-response-format)
 - [Pagination](#pagination)
 - [Error Handling](#error-handling)
@@ -65,19 +66,34 @@ All endpoints are prefixed with `/api/v2/`.
 
 ## Authentication
 
-Authentication is **optional** in development mode. When enabled, use API key authentication:
+The dashboard sends the current Clerk session. The server checks the active organization against `CLERK_ALLOWED_ORG_SLUGS` and accepts `org:member` or `org:admin`. Members can read data. Device mutations, reading ingestion and alert management require an admin.
+
+On a [public demo deployment](environment.md#public-read-only-demo), the proxy also permits anonymous GET and HEAD requests. The synthetic demo member cannot use the live assistant. The scheduler authenticates `GET /api/v2/cron/simulate` separately with a bearer token matching `SEED_SECRET`.
+
+---
+
+## Read-only Assistant
+
+Ask one question about device health, readings or stored anomaly flags. The [pilot](environment.md#assistant-pilot-eligibility) requires a real Clerk session, a qualifying membership in the approved organization and an explicitly allowed user ID, including for admins.
 
 ```http
-X-API-Key: your-api-key
+POST /api/v2/assistant
+Origin: https://www.infrasight.org
+Content-Type: application/json
+
+{"question":"Which devices on floor 0 have low batteries?"}
 ```
 
-### API Key Roles
+Send only `question` (up to 2,000 characters) in an 8 KiB maximum JSON body. The request origin must match `ASSISTANT_ORIGIN`. Send no credentials, organization identifiers, tool results or chat history in the body.
 
-| Role       | Permissions                                     |
-| ---------- | ----------------------------------------------- |
-| `admin`    | Full access to all endpoints                    |
-| `operator` | Create, update, delete devices; ingest readings |
-| `viewer`   | Read-only access to devices and readings        |
+One request has a 45-second deadline and permits up to four model responses and six tool attempts. The five tools support device search, device detail, health summaries, stored anomaly flags and per-device readings. Searches return up to 20 rows. Anomaly queries default to the last 24 hours and cover at most seven days. Device reading windows cover up to 24 hours within the past seven days. Anomaly counts measure flagged readings. A zero count does not guarantee healthy devices.
+
+This endpoint returns a private, uncached [answer](../lib/assistant/answer.ts) directly. Its `mode` distinguishes `answered`, `fallback` and `refused`. A fallback may include verified facts from completed reads. An empty answer does not indicate a healthy fleet.
+
+- Each `observations` item contains a server-generated fact and an `evidenceId`. Find the matching `evidence` item for its source, scope, filters, computation and retrieval timestamps, details and internal link.
+- Treat `interpretations` as provisional. Check the linked `evidenceIds` and any `limitations` before acting.
+
+On failure, read `error.code` and `error.message`. Missing authentication returns 401 and denied access returns 403. Respect `Retry-After` on 429. Disabled or unavailable pilot infrastructure returns 503.
 
 ---
 
