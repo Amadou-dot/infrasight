@@ -63,13 +63,14 @@ function QuestionForm() {
   const [pending, setPending] = useState(false);
   const active = useRef<AbortController | null>(null);
 
-  useEffect(() => () => active.current?.abort(), []);
-
   function cancel() {
     active.current?.abort();
     active.current = null;
     setPending(false);
   }
+
+  // A cached route can hide and resume with its form state intact.
+  useEffect(() => cancel, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();

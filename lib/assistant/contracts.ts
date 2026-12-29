@@ -90,11 +90,11 @@ export type Args<N extends ToolName> = z.infer<(typeof inputs)[N]>;
 
 const descriptions: Record<ToolName, string> = {
   find_devices:
-    'Search serial number, room name, or tags. Use get_device for an exact device ID. Returns page 1, which may cover only part of the matching cohort.',
+    'Search inventory by serial number, room, tag, location or type. Cannot search by device ID or retrieve telemetry. Returns page 1, which may cover only part of the matching cohort.',
   get_health_summary:
     'Read health counts for current undeleted devices. The health score is the rounded percentage with stored active status. Offline and low-battery thresholds are 5 minutes and 20 percent.',
   get_anomalies:
-    'Read stored anomaly flags, which may include invalid readings. Null dates select the last 24 hours. ' +
+    'Read stored anomaly flags, including flagged readings for one exact device ID passed as a single-item device_ids array. Flags may include invalid readings. Null dates select the last 24 hours. ' +
     'Otherwise supply both UTC dates within the last 7 days at millisecond precision or coarser. ' +
     'Null device_ids selects the approved dataset and may include readings from deleted or missing devices. ' +
     'For a building, floor, or filtered group, call find_devices with limit 20 and pass the complete list of unique IDs. ' +
@@ -102,7 +102,7 @@ const descriptions: Record<ToolName, string> = {
   get_device:
     'Read identity, location, status, and numeric health for one current undeleted device.',
   get_readings_window:
-    'Read up to 20 timestamp-ascending readings for one current device. Supply both UTC window bounds within the last 7 days at millisecond precision or coarser. The window may span up to 24 hours and the result may be a partial sample.',
+    'Use an exact device ID directly to count readings or retrieve up to 20 readings in ascending timestamp order. Supply both UTC window bounds within the last 7 days at millisecond precision or coarser. The window may span up to 24 hours and the result may be a partial sample.',
 };
 
 export const TOOLS = (Object.keys(inputs) as ToolName[]).map(name => {

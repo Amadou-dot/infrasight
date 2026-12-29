@@ -4,6 +4,7 @@ import { admitBudget } from '@/lib/assistant/budget-store';
 import { readPorts } from '@/lib/assistant/read-ports';
 import { requireOrgMembership } from '@/lib/auth';
 import { clerkClient } from '@clerk/nextjs/server';
+import { syntheticReads } from '../../fixtures/assistant-evaluation';
 
 jest.mock('@/lib/redis/client', () => ({ getRedisClient: () => ({}) }));
 jest.mock('@/lib/assistant/budget-store', () => ({ admitBudget: jest.fn() }));
@@ -16,7 +17,13 @@ jest.mock('@/lib/data/read-context', () => ({
   }),
 }));
 jest.mock('@/lib/assistant/read-ports', () => ({
-  readPorts: { get_health_summary: jest.fn(), find_devices: jest.fn(), get_anomalies: jest.fn() },
+  readPorts: {
+    get_health_summary: jest.fn(),
+    find_devices: jest.fn(),
+    get_anomalies: jest.fn(),
+    get_device: jest.fn(),
+    get_readings_window: jest.fn(),
+  },
 }));
 jest.mock('@/lib/auth', () => ({
   requireOrgMembership: jest.fn(),
@@ -438,6 +445,43 @@ it('passes only scoped search results to the anomaly query and keeps their prove
     expect.objectContaining({ device_ids: ['unit_1'] })
   );
 });
+it.each([
+  ['Were any anomalies recorded for sensor_15 in the past day?', 'fallback'],
+  ['Show the most recent flagged reading for sensor_15.', 'fallback'],
+  ['What was the earliest reading from sensor_15 in the last hour?', 'fallback'],
+  ['How many readings were stored in the last day?', 'fallback'],
+  ['Find devices tagged "Reading".', 'answered'],
+  ['Find devices in the Lab.', 'answered'],
+])('checks whether inventory evidence can answer "%s"', async (question, mode) => {
+  const data = syntheticReads(new Date().toISOString());
+  jest.mocked(readPorts.find_devices).mockImplementation(data.find_devices);
+  const search = { building_id: null, floor: null, limit: 20, search: 'Lab', type: null };
+  queue = [
+    reply(call('a', 'find_devices', JSON.stringify(search))),
+    reply(message(JSON.stringify({ selectedFactIds: ['E1.1'], interpretations: [] }))),
+  ];
+  const result = await (await post(JSON.stringify({ question }))).json();
+  expect(result.mode).toBe(mode);
+  expect(result.observations).toContainEqual(expect.objectContaining({ id: 'E1.1' }));
+  if (mode === 'fallback') expect(result.limitations.join(' ')).toMatch(/readings|flags/i);
+  expect(wire).toHaveLength(4);
+});
+
+it('requires the selected facts to cite flags even if the model also queried them', async () => {
+  const data = syntheticReads(new Date().toISOString());
+  jest.mocked(readPorts.get_device).mockImplementation(data.get_device);
+  jest.mocked(readPorts.get_anomalies).mockImplementation(data.get_anomalies);
+  const flags = { device_ids: ['unit_02'], min_score: null, start: null, end: null, limit: 5 };
+  queue = [
+    reply(call('a', 'get_device', '{"device_id":"unit_02"}')),
+    reply(call('b', 'get_anomalies', JSON.stringify(flags))),
+    reply(message(JSON.stringify({ selectedFactIds: ['E1.1'], interpretations: [] }))),
+  ];
+  const result = await (await post(JSON.stringify({ question: 'Was unit_02 flagged?' }))).json();
+  expect(result.mode).toBe('fallback');
+  expect(result.observations).toContainEqual(expect.objectContaining({ evidenceId: 'E2' }));
+});
+
 it.each(['reversed', 'switched'])(
   'does not let a %s proposal turn a scoped search into a fleet read',
   async order => {
@@ -468,3 +512,94 @@ it.each(['reversed', 'switched'])(
     expect(readPorts.get_anomalies).not.toHaveBeenCalled();
   }
 );
+
+it.each(['failed-anomalies', 'fleet-first', 'device-first'])(
+  'keeps anomaly queries scoped to the requested device (%s)',
+  async scenario => {
+    const data = syntheticReads(new Date().toISOString());
+    const flags = jest.mocked(readPorts.get_anomalies);
+    flags.mockReset().mockImplementation(data.get_anomalies);
+    const lookup = (id: string, device_ids: string[] | null) =>
+      call(
+        id,
+        'get_anomalies',
+        JSON.stringify({ device_ids, min_score: null, start: null, end: null, limit: 5 })
+      );
+    const missing = scenario === 'failed-anomalies';
+    const deviceId = missing ? 'unit_99' : 'unit_03';
+    const fleet = lookup('fleet', null);
+    const single = lookup('single', [deviceId]);
+    queue = [
+      ...(missing
+        ? [reply(single), reply(fleet)]
+        : [scenario === 'fleet-first' ? reply(fleet, single) : reply(single, fleet)]),
+      reply(message(JSON.stringify({ selectedFactIds: ['E1.1'], interpretations: [] }))),
+    ];
+
+    const response = await post(
+      JSON.stringify({ question: 'Was ' + deviceId + ' flagged in the past day?' })
+    );
+    expect(response.status).toBe(200);
+    expect(flags.mock.calls.map(([, args]) => args.device_ids)).toEqual([[deviceId]]);
+    const answer = await response.json();
+    expect(answer.evidence).not.toContainEqual(
+      expect.objectContaining({ scope: 'Entire dataset' })
+    );
+    if (missing) expect(answer.mode).not.toBe('answered');
+    else
+      expect(answer.observations).toContainEqual(
+        expect.objectContaining({ text: expect.stringMatching(/no stored flags/i) })
+      );
+  }
+);
+
+it.each(['get_device', 'get_readings_window'] as const)(
+  'rejects fleet flags after a failed %s lookup',
+  async name => {
+    const now = Date.now();
+    const data = syntheticReads(new Date(now).toISOString());
+    jest.mocked(readPorts.get_device).mockImplementation(data.get_device);
+    jest.mocked(readPorts.get_readings_window).mockImplementation(data.get_readings_window);
+    const flags = jest.mocked(readPorts.get_anomalies).mockImplementation(data.get_anomalies);
+    const window = {
+      start: new Date(now - 3_600_000).toISOString(),
+      end: new Date(now).toISOString(),
+      limit: 5,
+    };
+    const device = { device_id: 'unit_99', ...(name === 'get_readings_window' && window) };
+    const fleet = { device_ids: null, min_score: null, ...window };
+    queue = [
+      reply(call('device', name, JSON.stringify(device))),
+      reply(call('fleet', 'get_anomalies', JSON.stringify(fleet))),
+      reply(message(JSON.stringify({ selectedFactIds: ['E1.1'], interpretations: [] }))),
+    ];
+    const response = await post(
+      JSON.stringify({ question: 'Was unit_99 flagged in the last hour?' })
+    );
+    expect(JSON.stringify(wire[3].body.input)).toContain('DEVICE_UNAVAILABLE');
+    expect(flags).not.toHaveBeenCalled();
+    expect(await response.json()).toMatchObject({ mode: 'fallback', evidence: [] });
+  }
+);
+
+it('allows dataset flags alongside an unfiltered inventory lookup', async () => {
+  const data = syntheticReads(new Date().toISOString());
+  jest.mocked(readPorts.find_devices).mockImplementation(data.find_devices);
+  jest.mocked(readPorts.get_anomalies).mockImplementation(data.get_anomalies);
+  const search = { building_id: null, floor: null, search: null, type: null, limit: 1 };
+  const flags = { device_ids: null, min_score: null, start: null, end: null, limit: 5 };
+  queue = [
+    reply(
+      call('fleet', 'get_anomalies', JSON.stringify(flags)),
+      call('inventory', 'find_devices', JSON.stringify(search))
+    ),
+    reply(message(JSON.stringify({ selectedFactIds: ['E2.1'], interpretations: [] }))),
+  ];
+  const response = await post(
+    JSON.stringify({ question: 'How many flags were stored across the fleet?' })
+  );
+  expect(await response.json()).toMatchObject({
+    mode: 'answered',
+    observations: [{ text: expect.stringContaining('3 of 3 matching flagged readings') }],
+  });
+});

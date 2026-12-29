@@ -1,3 +1,4 @@
+import { Activity } from 'react';
 import { useAuth } from '@clerk/nextjs';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import AssistantPanel from '@/components/assistant/AssistantPanel';
@@ -206,4 +207,27 @@ it.each([
   ask();
   expect(await screen.findByText(label)).toBeVisible();
   expect(screen.queryByText('Provisional interpretation')).toBeNull();
+});
+
+it('re-enables the form when returning to a cached route after a pending request was aborted', async () => {
+  request.mockImplementationOnce(
+    (_url, { signal }: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      })
+  );
+  const view = (mode: 'visible' | 'hidden') => (
+    <Activity mode={mode}>
+      <AssistantPanel />
+    </Activity>
+  );
+  const { rerender } = render(view('visible'));
+  ask();
+  expect(textBox()).toBeDisabled();
+  await act(async () => rerender(view('hidden')));
+  expect(request.mock.calls[0][1].signal.aborted).toBe(true);
+  await act(async () => rerender(view('visible')));
+  expect(textBox()).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+  expect(await screen.findByText('One flagged reading.')).toBeVisible();
 });
