@@ -7,6 +7,7 @@
  */
 
 import * as Sentry from '@sentry/nextjs';
+import { assistantNetwork, assistantPrivacy } from './lib/monitoring/assistant-privacy';
 
 Sentry.init({
   dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
@@ -28,21 +29,11 @@ Sentry.init({
   // You can remove this option if you're not planning to use the Sentry Session Replay feature:
   integrations: [
     Sentry.replayIntegration({
-      // Additional Replay configuration goes in here, for example:
+      networkDetailDenyUrls: [assistantNetwork],
       maskAllText: true,
       blockAllMedia: true,
     }),
   ],
 
-  // Filter out known operational errors
-  beforeSend(event) {
-    const errorMessage = event.exception?.values?.[0]?.value;
-    // Don't send rate limit errors to Sentry (expected behavior)
-    if (errorMessage?.includes('RATE_LIMIT')) return null;
-
-    // Don't send validation errors (user input issues)
-    if (errorMessage?.includes('VALIDATION_ERROR')) return null;
-
-    return event;
-  },
+  ...assistantPrivacy,
 });

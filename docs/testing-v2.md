@@ -5,6 +5,7 @@ Comprehensive testing strategy and implementation guide for the Infrasight V2 Io
 ## Table of Contents
 
 - [Overview](#overview)
+- [Analytics assistant](#analytics-assistant)
 - [Testing Pyramid](#testing-pyramid)
 - [Testing Tools](#testing-tools)
 - [Project Structure](#project-structure)
@@ -46,6 +47,28 @@ Infrasight uses a comprehensive testing strategy following the test pyramid mode
 | Utilities          | >= 80%          | High     |
 | Components         | >= 70%          | Medium   |
 | E2E (User Flows)   | Critical paths  | High     |
+
+---
+
+## Analytics assistant
+
+Run `pnpm exec jest --runInBand assistant` for offline checks. Set `REDIS_TEST_URL` to a disposable Redis 7 instance to include the atomic budget tests. The normal suite checks all 20 synthetic question fixtures with scripted tool arguments. This verifies that the data and evidence can support each answer.
+
+Run `pnpm exec playwright test --config playwright.assistant.config.ts` for the mobile demo and signed-in flows. This configuration supplies browser fixtures for Clerk, fonts and API responses, and disables live inference. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` if using a system Chromium installation.
+
+### Optional paid evaluation
+
+Use a dedicated OpenAI project and a disposable Redis on loopback. Obtain approval for up to $0.40 before each run. Supply `OPENAI_API_KEY` through the process environment, keep `ASSISTANT_ENABLED=false`, and run the following command with the test Redis port.
+
+```sh
+REDIS_TEST_URL=redis://127.0.0.1:6379 \
+ASSISTANT_SYNTHETIC_EVAL=approve-20-at-0.40 \
+pnpm exec jest --runInBand --runTestsByPath __tests__/integration/assistant-evaluation.test.ts
+```
+
+The test replaces identity and database reads with an invented building. It uses the production model loop and budget code. If a repeat shares the same approved cap, set `ASSISTANT_EVAL_PRIOR_MICRODOLLARS` to prior charges in millionths of a dollar. A failed or unpriced submission stops the run. Reconcile it before approving any repeat.
+
+Inspect the per-case results and totals. The pass threshold is 18 of 20 questions with the expected tools and relevant observations tied to the correct source, filters and time range. Model performance can vary. Keep the live pilot disabled until the [deployment checks](environment.md#privacy-and-release-checks) also pass.
 
 ---
 
@@ -1500,4 +1523,4 @@ await expect(page.locator('text=Loading')).not.toBeVisible();
 
 ---
 
-_Last Updated: 2026-01-05_
+_Last updated December 29, 2026_
