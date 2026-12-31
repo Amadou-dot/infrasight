@@ -93,11 +93,11 @@ const message = (text: string) => ({
   content: [{ type: 'output_text', text }],
   status: 'completed',
 });
-const final = (id = 'E1.2', evidenceId = 'E1') =>
+const final = (id = 'E1.2', evidenceId = 'E1', kind = 'review_health') =>
   message(
     JSON.stringify({
       selectedFactIds: [id],
-      interpretations: [{ kind: 'review_health', evidenceId }],
+      interpretations: [{ kind, evidenceId }],
     })
   );
 function reply(...items: unknown[]) {
@@ -111,7 +111,7 @@ function reply(...items: unknown[]) {
 }
 const wire: { path: string; body: Record<string, unknown> }[] = [];
 let queue: unknown[];
-let tokens: number;
+let tokens: number | Error;
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
@@ -150,8 +150,10 @@ beforeEach(() => {
     const endpoint = new URL(String(url));
     if (endpoint.origin !== 'https://api.openai.com') throw Error('Unexpected destination');
     wire.push({ path: endpoint.pathname, body: JSON.parse(String(init?.body)) });
-    if (endpoint.pathname === '/v1/responses/input_tokens')
+    if (endpoint.pathname === '/v1/responses/input_tokens') {
+      if (tokens instanceof Error) throw tokens;
       return Response.json({ object: 'response.input_tokens', input_tokens: tokens });
+    }
     const next = queue.shift();
     if (next instanceof Error) throw next;
     return Response.json(next);
@@ -180,6 +182,17 @@ it.each([
   expect((await post(data)).status).toBe(400);
   expect(admission).not.toHaveBeenCalled();
 });
+it.each([
+  ['content type', { headers: { origin }, body: new TextEncoder().encode(body) }, 415],
+  ['body', { headers: { origin, 'content-type': 'application/json' } }, 400],
+] as const)('rejects a missing %s before checking access', async (_, init, status) => {
+  const response = await POST(
+    new Request(origin + '/api/v2/assistant', { method: 'POST', ...init })
+  );
+  expect(response.status).toBe(status);
+  expect(authorize).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
 it('limits content type and actual streamed UTF-8 bytes even when length is forged', async () => {
   expect((await post(body, { 'content-type': 'text/plain' })).status).toBe(415);
   expect((await post(body, { 'content-length': '8193' })).status).toBe(413);
@@ -201,16 +214,19 @@ it.each([
   ['anonymous', 401],
   ['no-key', 503],
   ['no-origin', 503],
+  ['malformed-origin', 503],
 ] as const)('denies %s with no reads or calls', async (state, code) => {
   if (state === 'disabled') process.env.ASSISTANT_ENABLED = 'false';
   else if (state === 'anonymous') authorize.mockRejectedValue(ApiError.unauthorized());
   else if (state === 'no-key') delete process.env.OPENAI_API_KEY;
   else if (state === 'no-origin') delete process.env.ASSISTANT_ORIGIN;
+  else if (state === 'malformed-origin') process.env.ASSISTANT_ORIGIN = 'https://[invalid';
   else if (state === 'wrong-org') authorize.mockResolvedValue({ ...session, orgId: 'wrong' });
   else authorize.mockResolvedValue({ ...session, userId: state });
   const result = await post();
   expect(result.status).toBe(code);
   expect(result.headers.get('cache-control')).toContain('no-store');
+  expect(admission).not.toHaveBeenCalled();
   expect(health).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -225,6 +241,28 @@ it('honors quota denial and suppresses raw errors', async () => {
   expect(failed.status).toBe(503);
   expect(await failed.text()).not.toContain('secret');
   expect(fetch).not.toHaveBeenCalled();
+});
+it('cancels an unconfirmed budget claim without submitting a generation', async () => {
+  store.begin.mockRejectedValueOnce(new Error('private storage failure'));
+  const response = await post();
+  expect(response.status).toBe(503);
+  expect(wire.map(item => item.path)).toEqual(['/v1/responses/input_tokens']);
+  expect(store.cancelUnsubmitted).toHaveBeenCalledWith(1);
+  expect(store.record).not.toHaveBeenCalled();
+  expect(store.settle).toHaveBeenCalledTimes(1);
+});
+it('withholds a completed answer if budget settlement fails', async () => {
+  store.settle.mockRejectedValueOnce(new Error('private storage failure'));
+  const response = await post();
+  expect(store.record.mock.calls).toEqual([
+    [1, 15],
+    [2, 15],
+  ]);
+  expect(store.settle).toHaveBeenCalledTimes(1);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({
+    error: { code: 'SERVICE_UNAVAILABLE', message: 'The assistant is unavailable.' },
+  });
 });
 it('counts complete input, charges the fixed policy and replays provider items by call ID', async () => {
   const comment = { ...message('checking'), phase: 'commentary' };
@@ -273,6 +311,11 @@ it.each([0, 12001, 1.5])('blocks unsafe count %s before generation', async n => 
 it.each([
   reply(final('unknown')),
   reply(final('E1.2', 'bad')),
+  reply(final('E1.2', 'E1', 'check_flags')),
+  reply(message(JSON.stringify({ selectedFactIds: [], interpretations: [] }))),
+  reply(
+    message(JSON.stringify({ selectedFactIds: ['E1.2'], interpretations: [], text: 'secret' }))
+  ),
   reply(message('malformed')),
   reply(),
   { ...reply(final()), status: 'incomplete' },
@@ -294,8 +337,12 @@ it.each([
 ])('keeps verified facts on unusable follow-up %#', async invalid => {
   queue[1] = invalid;
   const result = await (await post()).json();
-  expect(result).toMatchObject({ mode: 'fallback', interpretations: [] });
-  expect(result.observations.length).toBeGreaterThan(0);
+  expect(result).toMatchObject({
+    mode: 'fallback',
+    interpretations: [],
+    evidence: [{ id: 'E1' }],
+    observations: [{ id: 'E1.1' }, { id: 'E1.2' }],
+  });
   expect(JSON.stringify(result)).not.toContain('secret');
   expect(health).toHaveBeenCalledTimes(1);
   expect(wire).toHaveLength(4);
@@ -347,6 +394,48 @@ it('excludes oversized reads, including their facts and evidence', async () => {
     evidence: [],
   });
 });
+it('excludes a device page that exceeds the model byte limit only after adding facts', async () => {
+  const data = syntheticReads(new Date().toISOString());
+  jest.mocked(readPorts.find_devices).mockImplementationOnce(async (ctx, args) => {
+    const page = await data.find_devices(ctx, args);
+    // The raw page fits in 6 KiB. The facts repeat the first three device IDs.
+    for (const row of page.data.rows) {
+      row.id = row.id.padEnd(100, '_');
+      row.room_name = '測'.repeat(20);
+    }
+    return page;
+  });
+  const search = { building_id: null, floor: null, type: 'temperature', search: null, limit: 20 };
+  queue = [
+    reply(call('inventory', 'find_devices', JSON.stringify(search))),
+    reply(final('E1.2', 'E1', 'confirm_device')),
+  ];
+  expect(await (await post()).json()).toMatchObject({
+    mode: 'fallback',
+    observations: [],
+    evidence: [],
+  });
+  expect(wire[3].body.input).toContainEqual({
+    type: 'function_call_output',
+    call_id: 'inventory',
+    output: '{"error":"RESULT_TOO_LARGE"}',
+  });
+});
+it('settles only the first generation when access is revoked during a read', async () => {
+  health.mockImplementationOnce(async () => {
+    // A single failed recheck must stop generation even if a later check would pass.
+    authorize.mockRejectedValueOnce(ApiError.unauthorized());
+    return snapshot();
+  });
+  const response = await post();
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({
+    error: { code: 'FORBIDDEN', message: 'Assistant access denied.' },
+  });
+  expect(wire).toHaveLength(2);
+  expect(store.record.mock.calls).toEqual([[1, 15]]);
+  expect(store.settle).toHaveBeenCalledTimes(1);
+});
 it('discards evidence if membership changes during settlement', async () => {
   store.settle.mockImplementation(async () => {
     authorize.mockRejectedValue(ApiError.forbidden());
@@ -354,6 +443,30 @@ it('discards evidence if membership changes during settlement', async () => {
   const response = await post();
   expect(response.status).toBe(403);
   expect(await response.text()).not.toContain('distinct');
+});
+it('keeps only fresh sources and their original IDs if one snapshot expires at settlement', async () => {
+  const fresh = snapshot();
+  const now = Date.parse(fresh.retrievedAt);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+  health
+    .mockResolvedValueOnce({ ...fresh, computedAt: new Date(now - 59_000).toISOString() })
+    .mockResolvedValueOnce(fresh);
+  queue = [
+    reply(call(), call('second', 'get_health_summary', '{"building_id":null,"floor":1}')),
+    reply(final('E2.2', 'E2')),
+  ];
+  store.settle.mockImplementationOnce(async () => {
+    clock.mockReturnValue(now + 2_000);
+  });
+  const result = await (await post()).json();
+  expect(result).toMatchObject({
+    mode: 'fallback',
+    evidence: [{ id: 'E2', filters: { floor: 1 } }],
+    observations: [{ id: 'E2.1' }, { id: 'E2.2' }],
+    interpretations: [],
+  });
+  expect(result.limitations.join(' ')).toMatch(/expired/i);
+  expect(result.limitations.join(' ')).not.toContain('[E1]');
 });
 it('drops a cached snapshot that expires during the last access check', async () => {
   const now = Date.now();
@@ -374,17 +487,23 @@ it('cancels a slow request body before admission', async () => {
   expect(admission).not.toHaveBeenCalled();
 });
 
-it('retains verified facts if the second count fails, without making another generation', async () => {
-  health.mockImplementation(async () => {
-    tokens = 13000;
-    return snapshot();
-  });
-  const result = await (await post()).json();
-  expect(wire).toHaveLength(3);
-  expect(result.mode).toBe('fallback');
-  expect(result.observations).not.toHaveLength(0);
-  expect(store.record).toHaveBeenCalledTimes(1);
-});
+it.each(['over budget', 'unavailable'])(
+  'retains verified facts without another generation if the second count is %s',
+  async reason => {
+    health.mockImplementationOnce(async () => {
+      tokens = reason === 'over budget' ? 13000 : new Error('private count failure');
+      return snapshot();
+    });
+    const result = await (await post()).json();
+    expect(wire).toHaveLength(3);
+    expect(wire[2].path).toBe('/v1/responses/input_tokens');
+    expect(result.mode).toBe('fallback');
+    expect(result.observations).toContainEqual(expect.objectContaining({ id: 'E1.2' }));
+    expect(JSON.stringify(result)).not.toContain('private count failure');
+    expect(store.record.mock.calls).toEqual([[1, 15]]);
+    expect(store.settle).toHaveBeenCalledTimes(1);
+  }
+);
 it('passes only scoped search results to the anomaly query and keeps their provenance', async () => {
   const devices = [
     {
@@ -513,6 +632,24 @@ it.each(['reversed', 'switched'])(
   }
 );
 
+it('does not let a malformed device filter authorize a fleet query in the same batch', async () => {
+  const filters = { min_score: null, start: null, end: null, limit: 5 };
+  queue = [
+    reply(
+      call('fleet', 'get_anomalies', JSON.stringify({ ...filters, device_ids: null })),
+      call('invalid', 'get_anomalies', JSON.stringify({ ...filters, device_ids: [] }))
+    ),
+    reply(final()),
+  ];
+  expect(await (await post()).json()).toMatchObject({ mode: 'fallback', evidence: [] });
+  expect(readPorts.get_anomalies).not.toHaveBeenCalled();
+  expect(wire[3].body.input).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ call_id: 'fleet', output: '{"error":"INCOMPLETE_COHORT"}' }),
+      expect.objectContaining({ call_id: 'invalid', output: '{"error":"INVALID_ARGUMENTS"}' }),
+    ])
+  );
+});
 it.each(['failed-anomalies', 'fleet-first', 'device-first'])(
   'keeps anomaly queries scoped to the requested device (%s)',
   async scenario => {
