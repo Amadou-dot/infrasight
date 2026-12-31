@@ -116,6 +116,21 @@ it('does not present the empty health score as 100% active', () => {
   expect(JSON.stringify(result)).not.toContain('100%');
 });
 
+it('reports one active device with overlapping issues as one affected device', () => {
+  const read = healthRead({
+    total_devices: 1,
+    active_devices: 1,
+    health_score: 100,
+    devices_with_issues: 1,
+    offline: { ...health.offline, count: 1 },
+    low_battery: { ...health.low_battery, count: 1 },
+    error: { count: 0, sample: [] },
+  });
+  const { facts } = buildFacts(read, 'E1');
+  expect(facts[0].text).toMatch(/1 of 1 device is marked active.*100%/);
+  expect(facts[1].text).toMatch(/1 distinct device meets.*1 last seen.*1 below/);
+});
+
 it('shows a partial device search as a subset and keeps room labels in the data', () => {
   const read = readEvidence(
     'find_devices',
@@ -195,6 +210,31 @@ it('distinguishes global flag counts, breakdown and sample rows, including quali
     'deleted',
   ])
     expect(limitations.join(' ').toLowerCase()).toContain(message);
+});
+
+it('keeps missing flag scores distinct from a measured confidence of zero', () => {
+  const data = {
+    ...emptyAnomalies,
+    total: 1,
+    returned: 1,
+    rows: [{ ...reading, anomaly_score: null, confidence_score: 0 }],
+    by_device: [{ device_id: device.id, count: 1, avg_score: null }],
+  };
+  const read = readEvidence(
+    'get_anomalies',
+    { ...window, min_score: null, device_ids: [device.id] },
+    { kind: 'device_subset', device_ids: [device.id] },
+    { data, ...times },
+    readingLimitations(data, true)
+  );
+  const { facts, evidence } = buildFacts(read, 'E3');
+  expect(facts.map(fact => fact.text)).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('average score unknown'),
+      expect.stringContaining('anomaly score unknown'),
+    ])
+  );
+  expect(evidence.details.join(' ')).toMatch(/anomaly score unknown.*Confidence 0\./);
 });
 
 it('never describes an empty search as a measurement of anomalies', () => {

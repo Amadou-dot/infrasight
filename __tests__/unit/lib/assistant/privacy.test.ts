@@ -47,20 +47,25 @@ describe.each(['server', 'edge', 'client'])('%s assistant privacy', runtime => {
     const config = load();
     for (const endpoint of [path, url, provider]) {
       const crumb = { category: 'fetch', data: { url: endpoint, body: marker } };
+      const message = { message: 'POST ' + endpoint + ' ' + marker };
       const span = { description: 'POST ' + endpoint, data: { response: marker } };
-      const urlSpan = { data: { 'url.full': endpoint, response: marker } };
+      const urlSpans = ['url', 'url.full', 'http.url'].map(key => ({
+        data: { [key]: endpoint, response: marker },
+      }));
       const normal = { data: { url: other } };
+      const unrelated = { description: 'GET /api/v2/assistant-settings' };
       expect(config.beforeBreadcrumb(crumb)).toBeNull();
+      expect(config.beforeBreadcrumb(message)).toBeNull();
       expect(config.beforeBreadcrumb(normal)).toEqual(normal);
       const filtered = config.beforeSendTransaction({
         transaction: '/analytics',
-        breadcrumbs: [crumb, normal],
-        spans: [span, urlSpan, normal],
+        breadcrumbs: [crumb, message, normal],
+        spans: [span, ...urlSpans, normal, unrelated],
       });
       expect(filtered).toEqual({
         transaction: '/analytics',
         breadcrumbs: [normal],
-        spans: [normal],
+        spans: [normal, unrelated],
       });
       expect(JSON.stringify(filtered)).not.toContain(marker);
     }
@@ -98,7 +103,8 @@ describe.each(['server', 'edge', 'client'])('%s assistant privacy', runtime => {
 it('bypasses exception capture at the Next.js request hook', async () => {
   const request = { path: path + '?a=1', method: 'POST', headers: {} };
   const context = { routePath: path, routeType: 'route', routerKind: 'App Router' };
-  await onRequestError(new Error(marker), request, context);
+  await onRequestError(new Error(marker), request, { ...context, routePath: other });
+  await onRequestError(new Error(marker), { ...request, path: other }, context);
   expect(Sentry.captureException).not.toHaveBeenCalled();
   await onRequestError(
     new Error('other'),
